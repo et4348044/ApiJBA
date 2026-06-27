@@ -16,6 +16,11 @@ using System;
 
 namespace ApiJBA.Controllers
 {
+    /// <summary>
+    /// Controlador para la gestión de Personal.
+    /// Administra usuarios del sistema, autenticación JWT, renovación de tokens,
+    /// validaciones de jerarquía de seguridad, y consultas de auditoría.
+    /// </summary>
     [ApiController]
     [Route("api/personal")]
     [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
@@ -25,6 +30,9 @@ namespace ApiJBA.Controllers
         private readonly IMapper mapper;
         private readonly IConfiguration configuration;
 
+        /// <summary>
+        /// Inicializa una nueva instancia de <see cref="PersonalController"/>.
+        /// </summary>
         public PersonalController(ApplicationDbContext context, IMapper mapper, IConfiguration configuration)
         {
             this.context = context;
@@ -32,6 +40,11 @@ namespace ApiJBA.Controllers
             this.configuration = configuration;
         }
 
+        /// <summary>
+        /// Obtiene el listado completo de personal registrado en el sistema.
+        /// Mapea los datos a un DTO de lectura para no exponer contraseñas ni relaciones circulares.
+        /// </summary>
+        /// <returns>Lista de DTOs de lectura de personal.</returns>
         // 1. GET: api/personal - Obtener todo el personal
         [HttpGet]
         [Authorize(Policy = "NivelOperativo")]
@@ -42,12 +55,16 @@ namespace ApiJBA.Controllers
             return Ok(dto);
         }
 
+        /// <summary>
+        /// Obtiene de forma optimizada únicamente las Cédulas (IDs) del personal.
+        /// Realiza una proyección selectiva SQL directa para evitar cargar campos pesados en memoria.
+        /// </summary>
+        /// <returns>Lista de DTOs conteniendo solo el ID.</returns>
         // 1b. GET: api/personal/ids - Obtener solo los IDs del personal creado
         [HttpGet("ids")]
         [Authorize(Policy = "NivelOperativo")]
         public async Task<ActionResult<List<PersonalIdDto>>> GetIds()
         {
-            // Optimización premium: Proyección selectiva directa desde BD evitando cargar columnas pesadas en memoria
             var ids = await context.Personal
                 .AsNoTracking()
                 .Select(x => new PersonalIdDto { id_p = x.ci_p })
@@ -55,6 +72,11 @@ namespace ApiJBA.Controllers
             return Ok(ids);
         }
 
+        /// <summary>
+        /// Obtiene la información detallada de un miembro de personal a través de su Cédula.
+        /// </summary>
+        /// <param name="ci">Cédula del miembro del personal a buscar.</param>
+        /// <returns>DTO de lectura del personal.</returns>
         // 2. GET: api/personal/{ci} - Obtener personal por Cédula (PK)
         [HttpGet("{ci}")]
         [Authorize(Policy = "NivelOperativo")]
@@ -69,6 +91,11 @@ namespace ApiJBA.Controllers
             return Ok(dto);
         }
 
+        /// <summary>
+        /// Consulta en la tabla de auditoría quién creó al usuario especificado.
+        /// </summary>
+        /// <param name="ci">Cédula del usuario consultado.</param>
+        /// <returns>Cédula del autor y fecha de la creación.</returns>
         // 2b. GET: api/personal/{ci}/creador - Obtener quién creó a este usuario
         [HttpGet("{ci}/creador")]
         [Authorize(Policy = "NivelOperativo")]
@@ -85,7 +112,7 @@ namespace ApiJBA.Controllers
                 return NotFound(new { mensaje = $"No se encontró un registro de creación para el personal con cédula {ci}." });
             }
 
-            // Devuelve el ci_p (como id_p según lo solicitado) del autor y la fecha
+            // Devuelve el ci_p (como id_p) del autor y la fecha
             return Ok(new 
             { 
                 id_p = operacion.ci_p,
@@ -93,13 +120,17 @@ namespace ApiJBA.Controllers
             });
         }
 
+        /// <summary>
+        /// Obtiene el historial de todos los usuarios que han modificado al personal especificado.
+        /// Ordena los resultados desde la modificación más reciente.
+        /// </summary>
+        /// <param name="ci">Cédula del usuario consultado.</param>
+        /// <returns>Listado de modificaciones indicando autor y fecha.</returns>
         // 2c. GET: api/personal/{ci}/modificadores - Obtener quién modificó a este usuario (Historial)
         [HttpGet("{ci}/modificadores")]
         [Authorize(Policy = "NivelOperativo")]
         public async Task<ActionResult> GetModificadores(string ci)
         {
-            // Un usuario puede ser modificado muchas veces, así que buscamos todas las modificaciones
-            // y las ordenamos de la más reciente a la más antigua
             var operaciones = await context.Operaciones
                 .AsNoTracking()
                 .Where(x => x.registro_id == ci && x.tipo_operacion == "MODIFICAR_PERSONAL")
@@ -116,16 +147,19 @@ namespace ApiJBA.Controllers
                 return NotFound(new { mensaje = $"No se encontraron registros de modificación para el personal con cédula {ci}." });
             }
 
-            // Devuelve la lista de modificaciones con su id_p (el autor) y la fecha
             return Ok(operaciones);
         }
 
+        /// <summary>
+        /// Consulta en la tabla de auditoría el registro de desactivación más reciente del usuario especificado.
+        /// </summary>
+        /// <param name="ci">Cédula del usuario desactivado.</param>
+        /// <returns>Cédula del autor y fecha de la desactivación.</returns>
         // 2d. GET: api/personal/{ci}/desactivador - Obtener quién desactivó a este usuario
         [HttpGet("{ci}/desactivador")]
         [Authorize(Policy = "NivelOperativo")]
         public async Task<ActionResult> GetDesactivador(string ci)
         {
-            // Buscamos la acción de desactivación más reciente
             var operacion = await context.Operaciones
                 .AsNoTracking()
                 .Where(x => x.registro_id == ci && x.tipo_operacion == "DESACTIVAR_PERSONAL")
@@ -137,7 +171,6 @@ namespace ApiJBA.Controllers
                 return NotFound(new { mensaje = $"No se encontró un registro de desactivación para el personal con cédula {ci}." });
             }
 
-            // Devuelve el ci_p (como id_p según lo solicitado) del autor y la fecha
             return Ok(new 
             { 
                 id_p = operacion.ci_p,
@@ -145,19 +178,25 @@ namespace ApiJBA.Controllers
             });
         }
 
+        /// <summary>
+        /// Registra un nuevo empleado en el sistema.
+        /// Valida jerarquías: El creador no puede crear un usuario con nivel de acceso superior al suyo.
+        /// Registra automáticamente la acción en la tabla de operaciones para auditoría.
+        /// </summary>
+        /// <param name="creacionDePersonal_Post_DTO">DTO con los datos del nuevo personal.</param>
         // 3. POST: api/personal - Registrar un nuevo personal
         [HttpPost]
         [Authorize(Policy = "NivelOperativo")]
         public async Task<ActionResult> Post(CreacionDePersonal_Post_DTO creacionDePersonal_Post_DTO)
         {
-            // Obtener nivel del creador
+            // Obtener el nivel del usuario actual (creador) a partir de los Claims del Token JWT
             var nivelClaim = User.FindFirst("Nivel")?.Value;
             if (!int.TryParse(nivelClaim, out int nivelActor))
             {
                 return Unauthorized("No se pudo determinar tu nivel de acceso.");
             }
 
-            // Validar Jerarquía: No puede crear a alguien con mayor nivel que él mismo
+            // Validar Jerarquía: No puede crear a alguien con un nivel jerárquico mayor que el suyo
             if (nivelActor < creacionDePersonal_Post_DTO.nivel)
             {
                 return StatusCode(403, new { mensaje = $"Acceso denegado. No puedes crear un usuario con nivel {creacionDePersonal_Post_DTO.nivel} porque tu nivel es {nivelActor}." });
@@ -180,10 +219,10 @@ namespace ApiJBA.Controllers
 
             context.Add(mapeo);
             
-            // Obtener CI del usuario que está haciendo la acción (el autor)
+            // Obtener la cédula del autor de la acción desde el token
             var ciAutor = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "SISTEMA";
             
-            // Registrar la auditoría
+            // Registrar auditoría del proceso de creación
             var operacion = new Operacion
             {
                 ci_p = ciAutor,
@@ -199,6 +238,13 @@ namespace ApiJBA.Controllers
             return CreatedAtAction(nameof(GetByCi), new { ci = mapeo.ci_p }, getDto);
         }
 
+        /// <summary>
+        /// Actualiza los datos de un empleado en la base de datos.
+        /// Valida jerarquías: El editor no puede modificar a un usuario de nivel superior ni ascender a nadie por encima de su propio rango.
+        /// Registra la modificación en la tabla de operaciones para auditoría.
+        /// </summary>
+        /// <param name="ci">Cédula del personal que se va a editar.</param>
+        /// <param name="creacionDePersonal_Get_DTO">DTO con los nuevos valores del personal.</param>
         // 4. PUT: api/personal/{ci} - Actualizar datos del personal
         [HttpPut("{ci}")]
         [Authorize(Policy = "NivelOperativo")]
@@ -209,14 +255,13 @@ namespace ApiJBA.Controllers
                 return BadRequest("La cédula proporcionada no coincide con el cuerpo de la solicitud.");
             }
 
-            // Obtener nivel del usuario que hace la solicitud
             var nivelClaim = User.FindFirst("Nivel")?.Value;
             if (!int.TryParse(nivelClaim, out int nivelActor))
             {
                 return Unauthorized("No se pudo determinar tu nivel de acceso.");
             }
 
-            // Validar que no intente ascender a alguien por encima de su propio nivel
+            // Validar que el actor no intente ascender al usuario a un nivel superior al del propio actor
             if (nivelActor < creacionDePersonal_Get_DTO.nivel)
             {
                 return StatusCode(403, new { mensaje = $"Acceso denegado. No puedes asignarle a este usuario un nivel ({creacionDePersonal_Get_DTO.nivel}) superior al tuyo ({nivelActor})." });
@@ -228,7 +273,7 @@ namespace ApiJBA.Controllers
                 return NotFound($"La cédula: {ci} no existe.");
             }
 
-            // Validar Jerarquía: No puede modificar a un usuario que actualmente tiene mayor nivel que él
+            // Validar Jerarquía: No se puede modificar a un usuario que tiene un nivel mayor al del actor
             if (nivelActor < personalExistente.nivel)
             {
                 return StatusCode(403, new { mensaje = $"Acceso denegado. Un usuario de nivel {nivelActor} no puede modificar a un usuario de nivel superior ({personalExistente.nivel})." });
@@ -236,7 +281,7 @@ namespace ApiJBA.Controllers
 
             var mapeo = mapper.Map<Personal>(creacionDePersonal_Get_DTO);
 
-            // Conservar contraseña existente si no se provee una nueva en el DTO
+            // Conservar contraseña existente si no se provee una nueva en el DTO (evita borrarla accidentalmente en el PUT)
             if (string.IsNullOrWhiteSpace(mapeo.contrasena))
             {
                 mapeo.contrasena = personalExistente.contrasena;
@@ -250,10 +295,9 @@ namespace ApiJBA.Controllers
 
             context.Update(mapeo);
             
-            // Obtener CI del usuario que está haciendo la acción (el autor)
             var ciAutor = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "SISTEMA";
 
-            // Registrar la auditoría
+            // Registrar la auditoría de modificación
             var operacion = new Operacion
             {
                 ci_p = ciAutor,
@@ -267,9 +311,15 @@ namespace ApiJBA.Controllers
             return Ok(creacionDePersonal_Get_DTO);
         }
 
-        // 4b. PUT: api/personal/desactivar/{ci} - Desactivar personal (cambiar estado a 0)
+        /// <summary>
+        /// Desactiva lógicamente la cuenta de un miembro del personal (establece su estado a false).
+        /// Valida jerarquías: El actor no puede desactivar a un usuario con mayor nivel que él.
+        /// Registra la acción de desactivación en la auditoría.
+        /// </summary>
+        /// <param name="ci">Cédula del miembro del personal a desactivar.</param>
+        // 4b. PUT: api/personal/desactivar/{ci} - Desactivar personal (cambiar estado a 0/false)
         [HttpPut("desactivar/{ci}")]
-        [Authorize(Policy = "NivelOperativo")] // Acceso desde nivel 7, pero con validación interna de jerarquía
+        [Authorize(Policy = "NivelOperativo")]
         public async Task<ActionResult> Desactivar(string ci)
         {
             var personal = await context.Personal.FirstOrDefaultAsync(x => x.ci_p == ci);
@@ -278,7 +328,6 @@ namespace ApiJBA.Controllers
                 return NotFound($"La cédula: {ci} no existe.");
             }
 
-            // Obtener el nivel del usuario que está haciendo la petición
             var nivelClaim = User.FindFirst("Nivel")?.Value;
             if (string.IsNullOrEmpty(nivelClaim) || !int.TryParse(nivelClaim, out int nivelActor))
             {
@@ -291,18 +340,13 @@ namespace ApiJBA.Controllers
                 return StatusCode(403, new { mensaje = $"Acceso denegado. Un usuario de nivel {nivelActor} no puede desactivar a un usuario de nivel superior ({personal.nivel})." });
             }
 
-            // Cambiar el estado a false (inactivo/desactivado)
+            // Cambiar el estado lógico a inactivo
             personal.estado = false;
-            
-            // Opcional: También podríamos registrar la fecha de salida (fs_p) si aplica
-            // personal.fs_p = DateTime.Now;
-
             context.Update(personal);
 
-            // Obtener CI del usuario que está haciendo la acción (el autor)
             var ciAutor = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "SISTEMA";
 
-            // Registrar la auditoría
+            // Registrar la auditoría de desactivación
             var operacion = new Operacion
             {
                 ci_p = ciAutor,
@@ -317,6 +361,12 @@ namespace ApiJBA.Controllers
             return Ok(new { mensaje = $"El personal con cédula {ci} ha sido desactivado exitosamente." });
         }
 
+        /// <summary>
+        /// Reactiva la cuenta de un miembro de personal (establece su estado a true).
+        /// Valida jerarquías: El actor no puede activar a un usuario con mayor nivel que él.
+        /// Registra la reactivación en la auditoría.
+        /// </summary>
+        /// <param name="ci">Cédula del miembro del personal a reactivar.</param>
         // 4c. PUT: api/personal/activar/{ci} - Activar personal (cambiar estado a true)
         [HttpPut("activar/{ci}")]
         [Authorize(Policy = "NivelOperativo")]
@@ -334,6 +384,7 @@ namespace ApiJBA.Controllers
                 return Unauthorized("No se pudo determinar tu nivel de acceso.");
             }
 
+            // Jerarquía de seguridad
             if (nivelActor < personal.nivel)
             {
                 return StatusCode(403, new { mensaje = $"Acceso denegado. Un usuario de nivel {nivelActor} no puede activar a un usuario de nivel superior ({personal.nivel})." });
@@ -344,6 +395,7 @@ namespace ApiJBA.Controllers
 
             var ciAutor = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "SISTEMA";
 
+            // Registrar la auditoría de activación
             var operacion = new Operacion
             {
                 ci_p = ciAutor,
@@ -358,6 +410,12 @@ namespace ApiJBA.Controllers
             return Ok(new { mensaje = $"El personal con cédula {ci} ha sido activado exitosamente." });
         }
 
+        /// <summary>
+        /// Permite iniciar sesión en la aplicación.
+        /// Valida credenciales e impide el ingreso a usuarios de nivel inferior a 7 (rango mínimo operativo).
+        /// Retorna los datos del usuario, el Token JWT firmado y la fecha de expiración del token (5 minutos).
+        /// </summary>
+        /// <param name="loginDto">DTO con las credenciales (cédula y contraseña).</param>
         // 5. POST: api/personal/login - Iniciar sesión validando cédula, contraseña y nivel de rango (nivel >= 7)
         [HttpPost("login")]
         [AllowAnonymous]
@@ -395,26 +453,29 @@ namespace ApiJBA.Controllers
             });
         }
 
+        /// <summary>
+        /// Renueva un Token JWT que está por expirar si el usuario sigue en actividad.
+        /// Valida que el token actual siga asociado a un usuario activo con nivel >= 7.
+        /// </summary>
+        /// <returns>Nuevo Token JWT con otra duración de 5 minutos.</returns>
         // 6. GET: api/personal/refresh-token - Renovar el token si hay actividad
         [HttpGet("refresh-token")]
         [Authorize]
         public async Task<ActionResult> RefreshToken()
         {
-            // Obtener la cédula del usuario desde los claims del token actual
             var ci = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (string.IsNullOrEmpty(ci))
             {
                 return Unauthorized("Token inválido.");
             }
 
-            // Buscar el usuario actualizado en la BD
             var personal = await context.Personal.AsNoTracking().FirstOrDefaultAsync(x => x.ci_p == ci);
             if (personal == null || personal.nivel < 7)
             {
                 return Unauthorized("Usuario no existe o no tiene permisos.");
             }
 
-            // Generar un nuevo token con otros 5 minutos de vida
+            // Generar un nuevo token con otros 5 minutos de validez
             var nuevoToken = GenerarTokenJWT(personal);
 
             return Ok(new
@@ -425,6 +486,10 @@ namespace ApiJBA.Controllers
             });
         }
 
+        /// <summary>
+        /// Genera el token JWT conteniendo la información de seguridad básica del usuario (Claims).
+        /// Los claims agregados son: Cédula (NameIdentifier), Nombre (Name), Cargo (Role) y Nivel.
+        /// </summary>
         private string GenerarTokenJWT(Personal personal)
         {
             var claims = new List<Claim>
@@ -437,7 +502,7 @@ namespace ApiJBA.Controllers
 
             var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(configuration["Jwt:Key"] ?? ""));
             var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-            var expiracion = DateTime.UtcNow.AddMinutes(5);
+            var expiracion = DateTime.UtcNow.AddMinutes(5); // Duración exacta de 5 minutos
 
             var token = new JwtSecurityToken(
                 issuer: configuration["Jwt:Issuer"],
@@ -450,7 +515,9 @@ namespace ApiJBA.Controllers
             return new JwtSecurityTokenHandler().WriteToken(token);
         }
 
-        // Método auxiliar para la asignación automática del cargo por nivel
+        /// <summary>
+        /// Método auxiliar para asignar por defecto el cargo correspondiente a un nivel de rango determinado.
+        /// </summary>
         private string ObtenerCargoPorNivel(int nivel)
         {
             return nivel switch
@@ -465,3 +532,4 @@ namespace ApiJBA.Controllers
         }
     }
 }
+
